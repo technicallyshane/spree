@@ -1803,6 +1803,30 @@ RSpec.describe Spree::Api::V3::Admin::ProductsController, type: :controller do
       expect(second_product.reload.status).to eq('archived')
     end
 
+    it 'publishes product.updated only for products whose status changed', events: true do
+      already_archived = create(:product, status: 'archived')
+      in_review = create(:product, status: Spree::Product::REVIEW_STATUSES.first)
+      published = []
+      Spree::Events.subscribe('product.updated', async: false) do |event|
+        published << event.payload.fetch('id')
+      end
+      Spree::Events.activate!
+
+      post :bulk_status_update, params: {
+        ids: [product, second_product, already_archived, in_review, other_store_product].map(&:prefixed_id),
+        status: 'archived'
+      }, as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(json_response).to include('product_count' => 3, 'skipped_in_review_count' => 1)
+
+      perform_enqueued_jobs(only: Spree::Products::PublishUpdatedEventJob)
+
+      expect(published).to match_array([product.prefixed_id, second_product.prefixed_id])
+    ensure
+      Spree::Events.reset!
+    end
+
     it 'accepts raw integer IDs alongside prefixed IDs' do
       post :bulk_status_update, params: {
         ids: [product.id.to_s, second_product.prefixed_id],

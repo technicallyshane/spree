@@ -525,6 +525,33 @@ module Spree
       run_status_workflow(Spree.product_draft_workflow)
     end
 
+    # @param products [ActiveRecord::Relation] products eligible for this status change
+    # @param status [String] the target status
+    # @return [Integer] the number of products updated
+    def self.bulk_update_status(products, status)
+      transaction do
+        # Lock the rows so the previous statuses match the rows this write updates.
+        previous_statuses = products.reorder(:id).lock.pluck(:id, :status).to_h
+        affected_products = where(id: previous_statuses.keys)
+        count = affected_products.update_all(status: status, updated_at: Time.current)
+        publish_updates = publish_events && lifecycle_event_actions.include?(:updated) && Spree::Events.lifecycle_enabled?
+
+        # The bulk write skips the search and lifecycle callbacks.
+        ActiveRecord.after_all_transactions_commit do
+          event_jobs = []
+          affected_products.find_each do |product|
+            product.enqueue_search_index
+            next unless publish_updates && previous_statuses.fetch(product.id) != status
+
+            event_jobs << Spree::Products::PublishUpdatedEventJob.new(product)
+          end
+          ActiveJob.perform_all_later(event_jobs)
+        end
+
+        count
+      end
+    end
+
     # @param changed [Array<Symbol>, nil] what changed about the products (see
     #   Spree::CollectionRule.reads); nil for everything
     def self.bulk_auto_match_collections(store, product_ids, changed: nil)

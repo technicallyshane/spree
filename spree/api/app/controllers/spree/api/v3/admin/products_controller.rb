@@ -218,9 +218,7 @@ module Spree
             movable = bulk_collection.where.not(status: Spree::Product::REVIEW_STATUSES)
             skipped = bulk_collection.where(status: Spree::Product::REVIEW_STATUSES).count
 
-            count = movable.update_all(status: params[:status], updated_at: Time.current)
-            # `update_all` skips `after_commit`, so the search index won't refresh on its own.
-            movable.each(&:enqueue_search_index)
+            count = model_class.bulk_update_status(movable, params[:status])
 
             payload = { product_count: count, status: params[:status] }
             # Only when it happened: a key on every response would say
